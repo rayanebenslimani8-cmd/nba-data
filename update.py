@@ -16,12 +16,21 @@ facts.txt contient des sections, toutes facultatives :
   [injuries] CODE | Joueur | out|q|p|gone | raison courte en français | retour estimé AAAA-MM-JJ ou -
              liste COMPLÈTE des 30 équipes : elle remplace l'ancienne
   [players]  lignes NBA.com « Players Traditional », 10 derniers matchs, toutes les lignes (le lundi)
-  [odds]     VISITEUR DOMICILE probabilité_visiteur   (facultatif)
+  [odds]     VISITEUR DOMICILE probabilité_visiteur   (facultatif, matchs pas encore commencés)
 
-texts.json :
-  {"matches": {"<id>": {"pick": "BOS", "conf": "faible|moyenne|forte", "title": "...", "lead": "...",
+texts.json (toutes les clés sont facultatives) :
+  {"matches": {"<id>": {"pick": "BOS", "p": 64, "why": ["defense", "bilan"], "title": "...", "lead": "...",
                         "keys": ["...", "...", "..."], "swing": "...", "opinion": "..."}},
-   "teams": {"BOS": "..."}}
+   "teams": {"BOS": "..."},
+   "reviews": {"<id d'un match jugé>": "ce qui s'est passé et ce que j'en retiens"},
+   "rules": [{"text": "...", "cases": ["<id>", ...]}]}
+  p : probabilité (50 à 95) que l'équipe choisie gagne ; la confiance en découle.
+  why : 1 à 3 raisons parmi bilan, forme, defense, attaque, domicile, absences, fatigue, rebond.
+  rules : la liste complète (6 au plus) ; une règle nouvelle demande 30 matchs jugés et 5 cas.
+
+Suivi des pronostics : chaque choix est figé avant le coup d'envoi (probabilité, raisons, absents).
+Au résultat, une cause probable est calculée : absence apparue après le choix, match serré,
+adresse au tir qui a renversé l'écart, ou rien de tout cela (choix solide ou erreur de jugement).
 
 Variable NBA_NOW (date ISO) : remplace l'heure courante, pour les essais.
 """
@@ -42,7 +51,17 @@ DAYS = ['Lun.', 'Mar.', 'Mer.', 'Jeu.', 'Ven.', 'Sam.', 'Dim.']
 MONTHS = ['', 'janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre']
 CITY = dict(zip("ATL BOS BKN CHA CHI CLE DAL DEN DET GSW HOU IND LAC LAL MEM MIA MIL MIN NOP NYK OKC ORL PHI PHX POR SAC SAS TOR UTA WAS".split(),
     "Atlanta,Boston,Brooklyn,Charlotte,Chicago,Cleveland,Dallas,Denver,Detroit,Golden State,Houston,Indiana,les Clippers,les Lakers,Memphis,Miami,Milwaukee,Minnesota,La Nouvelle-Orléans,New York,Oklahoma City,Orlando,Philadelphie,Phoenix,Portland,Sacramento,San Antonio,Toronto,Utah,Washington".split(',')))
+WHY = {'bilan': 'bilan de la saison', 'forme': 'forme récente', 'defense': 'défense', 'attaque': 'attaque',
+       'domicile': 'avantage du terrain', 'absences': 'absences en face', 'fatigue': 'fatigue en face', 'rebond': 'rebond'}
+VERDICT = {(True, 'normal'): 'choix solide', (True, 'serre'): 'gagné de justesse', (True, 'adresse'): 'gagné grâce à l’adresse',
+           (True, 'absence'): 'aidé par une absence en face', (False, 'normal'): 'erreur de jugement', (False, 'serre'): 'match serré',
+           (False, 'adresse'): 'l’adresse a fait basculer', (False, 'absence'): 'absence arrivée après le choix'}
+MIN_GRADED, MIN_CASES, MAX_RULES = 30, 5, 6
 CONF = ('faible', 'moyenne', 'forte')
+
+
+def conf_of(p):
+    return 'forte' if p >= 72 else 'moyenne' if p >= 60 else 'faible'
 ERRORS, WARNINGS = [], []
 D = None
 
@@ -57,6 +76,7 @@ def load():
     D = json.load(open('data.json', encoding='utf-8'))
     if 'meta' not in D:
         die('data.json sans bloc meta : ce n’est pas le bon fichier.')
+    D.setdefault('rules', [])
 
 
 def save():
@@ -135,6 +155,51 @@ def sections(path):
     return out
 
 
+def big_absences(m, code):
+    """Cadres (24 min et plus) déclarés forfait depuis que le choix a été figé."""
+    if not m.get('snap'):
+        return []
+    before = set(m['snap']['out'].get(code, []))
+    big = {p['n'] for p in D['players'][code] if p['min'] >= 24}
+    return [e[0] for e in D['inj'][code] if e[1] == 'out' and e[0] in big and e[0] not in before]
+
+
+def judge(m, lines):
+    """Compare un choix figé au match joué. lines : {code: ligne de statistiques du match}."""
+    pick = m['pick']
+    opp = m['home'] if pick == m['away'] else m['away']
+    g, o = lines[pick], lines[opp]
+    margin = g['pts'] - o['pts']
+    usual, told, shooting = {}, [], {}
+    for c in (pick, opp):
+        log = [x for x in D['games'][c] if season_date(x['date']) < g['date']]
+        if len(log) < 5:
+            continue
+        x = lines[c]
+        usual[c] = sum(y['fgm'] + 0.5 * y['tpm'] for y in log) / sum(y['fga'] for y in log)
+        shooting[c] = 2 * x['fga'] * ((x['fgm'] + 0.5 * x['tpm']) / x['fga'] - usual[c])  # points de plus ou de moins qu'à l'habitude
+        tp = 100 * sum(y['tpm'] for y in log) / sum(y['tpa'] for y in log)
+        told.append(f"{c} : 3 pts {x['tpm']}/{x['tpa']} ({100 * x['tpm'] / x['tpa']:.0f} %, d'habitude {tp:.0f} %), "
+                    f"balles perdues {x['tov']} (d'habitude {sum(y['tov'] for y in log) / len(log):.0f}), "
+                    f"rebonds offensifs {x['oreb']} (d'habitude {sum(y['oreb'] for y in log) / len(log):.0f})")
+    adj = margin - (shooting[pick] - shooting[opp]) if len(shooting) == 2 else None
+    absent = big_absences(m, opp if margin > 0 else pick)
+    if absent:
+        why_it_went = 'absence'
+    elif abs(margin) <= 5 or g['ot']:
+        why_it_went = 'serre'
+    elif adj is not None and (adj >= 3 if margin < 0 else adj <= -3):
+        why_it_went = 'adresse'
+    else:
+        why_it_went = 'normal'
+    rec = m['snap']['rec'] if m.get('snap') else {}
+    share = {c: int(r.split('-')[0]) / max(1, sum(map(int, r.split('-')))) for c, r in rec.items()}
+    best = max(share, key=share.get) if len(share) == 2 and len(set(share.values())) == 2 else None
+    fav = None if m['pAway'] in (None, 50) else m['away'] if m['pAway'] > 50 else m['home']
+    return dict(id=m['id'], p=m.get('p'), why=m.get('why') or [], v=why_it_went, adj=None if adj is None else round(adj),
+                abs=absent, stat=told, best=best, fav=fav, note='')
+
+
 def apply_results(rows):
     games = {}
     pat = re.compile(r'([A-Z]{3}) ([A-Z]{3}) (vs\.|@) ([A-Z]{3}) (\d\d)/(\d\d)/(\d{4}) ([WL]) (\d+) (.+)')
@@ -185,7 +250,8 @@ def apply_results(rows):
                 m['res'] = [g['pts'], hs, g['ot']]
                 if m['pick']:
                     m['ok'] = m['pick'] == (away if g['pts'] > hs else home)
-                    D['history'].append({'date': m['date'], 'away': away, 'home': home, 'as': g['pts'], 'hs': hs, 'ot': g['ot'], 'pick': m['pick'], 'conf': m['conf'], 'ok': m['ok']})
+                    D['history'].append({'date': m['date'], 'away': away, 'home': home, 'as': g['pts'], 'hs': hs, 'ot': g['ot'], 'pick': m['pick'], 'conf': m['conf'], 'ok': m['ok'],
+                                         **judge(m, {away: g, home: games[(date, home)]})})
                     graded += 1
     print(f'résultats : {added // 2} matchs ajoutés, {graded} pronostics jugés')
 
@@ -314,7 +380,7 @@ def apply_odds(rows):
     for row in rows:
         away, home, p = row.split()
         for m in D['matches']:
-            if (m['away'], m['home']) == (away, home) and m['res'] is None and m['date'] == TODAY.isoformat():
+            if (m['away'], m['home']) == (away, home) and m['res'] is None and m['date'] == TODAY.isoformat() and dt.datetime.fromisoformat(m['ts']) > NOW:
                 m['pAway'] = float(p.replace(',', '.').rstrip('%'))
 
 
@@ -444,13 +510,73 @@ def team_lines(c, with_players=True):
     return '\n'.join(out)
 
 
+def score(entries):
+    return f'{sum(h["ok"] for h in entries)} sur {len(entries)} ({100 * sum(h["ok"] for h in entries) / len(entries):.0f} %)' if entries else 'aucun match'
+
+
+def to_review():
+    return [h for h in D['history'] if not h.get('note') and (TODAY - day(h['date'])).days <= 3]
+
+
+def record_brief():
+    H = D['history']
+    if H:
+        print(f'=== MON BILAN : {score(H)} ===')
+        for c in ('forte', 'moyenne', 'faible'):
+            l = [h for h in H if h['conf'] == c]
+            if l:
+                told = [h['p'] for h in l if h.get('p')]
+                extra = f', annoncé {sum(told) / len(told):.0f} %' if told else ''
+                print(f'  confiance {c} : {score(l)}{extra}')
+        with_p = [h for h in H if h.get('p')]
+        if with_p:
+            print(f'  erreur de probabilité (Brier, plus bas = mieux, 0,25 = pile ou face) : {sum((h["p"] / 100 - h["ok"]) ** 2 for h in with_p) / len(with_p):.3f}')
+        host = sum(h['hs'] > h['as'] for h in H)
+        print(f'  repère « toujours domicile » : {host} sur {len(H)}')
+        for key, label in (('best', 'meilleur bilan'), ('fav', 'favori du fournisseur')):
+            l = [h for h in H if h.get(key)]
+            if l:
+                won = sum(h[key] == (h['away'] if h['as'] > h['hs'] else h['home']) for h in l)
+                print(f'  repère « {label} » : {won} sur {len(l)}, contre {sum(h["ok"] for h in l)} pour moi sur les mêmes matchs')
+        print('  par raison : ' + ' ; '.join(f'{k} {score([h for h in H if k in (h.get("why") or [])])}' for k in WHY if any(k in (h.get('why') or []) for h in H)))
+        lost = [h for h in H if not h['ok']]
+        if lost:
+            print('  causes des ratés : ' + ', '.join(f'{VERDICT[False, v]} {sum(h.get("v") == v for h in lost)}' for v in ('normal', 'adresse', 'serre', 'absence')))
+        print()
+    if D['rules']:
+        print('=== MES RÈGLES (à appliquer aux nouveaux choix) ===')
+        for r in D['rules']:
+            print(f'  - {r["text"]} (depuis le {short(r["since"])}, cas : {", ".join(r["cases"])})')
+        print()
+    pending = to_review()
+    if pending:
+        print(f'=== BILANS À ÉCRIRE : {len(pending)} (clé "reviews", 40 à 280 caractères chacun) ===')
+        print('Dis ce qui s’est passé et ce que tu retiens. Une défaite due à la chance ne change pas la méthode : dis-le. N’invente aucun fait hors de ce dossier.')
+        for h in pending:
+            print(f"\n## {h['id']} : {h['away']} {h['as']} - {h['hs']} {h['home']}{' (a. p.)' if h['ot'] else ''} | choix {h['pick']} à {h.get('p') or '?'} % | "
+                  f"raisons {', '.join(h.get('why') or []) or '?'} | {VERDICT[h['ok'], h.get('v', 'normal')]}")
+            if h.get('adj') is not None:
+                print(f"  avec les adresses habituelles, écart pour {h['pick']} : {h['adj']:+d}")
+            for line in h.get('stat', []):
+                print('  ' + line)
+            if h.get('abs'):
+                print('  absents apparus après le choix : ' + ', '.join(h['abs']))
+        print()
+    if H:
+        ready = len(H) >= MIN_GRADED
+        print(f"Règles : {'tu peux en ajouter' if ready else f'pas encore de nouvelle règle ({len(H)} matchs jugés sur {MIN_GRADED})'} ; "
+              f"il faut {MIN_CASES} cas cités, {MAX_RULES} règles au plus. Si la confiance annoncée dépasse nettement la réussite (15 matchs au moins), baisse tes probabilités.")
+        print()
+
+
 def brief():
     todo = [m for m in upcoming() if required(m) or m.get('review')]
     must = sum(required(m) for m in todo)
+    record_brief()
     sample = next((m for m in D['matches'] if m['pick'] and len(m['keys']) >= 2), None)
     if sample:
         print('=== EXEMPLE DE TON ET DE LONGUEUR (une analyse existante) ===')
-        print(json.dumps({k: sample[k] for k in ('pick', 'conf', 'title', 'lead', 'keys', 'swing', 'opinion')}, ensure_ascii=False))
+        print(json.dumps({k: sample.get(k) for k in ('pick', 'p', 'why', 'title', 'lead', 'keys', 'swing', 'opinion')}, ensure_ascii=False))
         print()
     print(f'=== MATCHS : {must} analyses à écrire, {len(todo) - must} à revoir (blessures modifiées) ===')
     for m in todo:
@@ -460,7 +586,7 @@ def brief():
         print(f"\n## {m['id']} [{kind}] {m['day']} {m['time']} : {a} chez {h} {m['tags']}")
         print(f"  calcul brut : {a} {m['est']['away']} - {m['est']['home']} {h}{extra}")
         if m['pick']:
-            print(f"  texte du {m['written']} : choix {m['pick']} ({m['conf']}) | {m['title']} | {m['lead']} | {m['opinion']}")
+            print(f"  texte du {m['written']} : choix {m['pick']} ({m['conf']}, {m.get('p') or '?'} %) | {m['title']} | {m['lead']} | {m['opinion']}")
     stale = stale_teams()
     teams = sorted({c for m in todo for c in (m['away'], m['home'])} | set(stale))
     print(f'\n=== ÉQUIPES : {len(teams)} fiches ; {len(stale)} textes à réécrire (marqués REQUIS) ===')
@@ -468,7 +594,7 @@ def brief():
         print(f"\n## {c}{' [TEXTE REQUIS]' if c in stale else ''}\n{team_lines(c)}")
         if c in stale:
             print(f"  ancien texte : {D['teamText'][c]}")
-    if not todo and not stale:
+    if not todo and not stale and not to_review():
         print('Aucun texte à écrire.')
 
 
@@ -480,11 +606,18 @@ def apply_texts(path):
         m = by_id.get(mid)
         if not m:
             die(f'{mid} : match inconnu, commencé ou terminé (un choix ne se change plus après le coup d’envoi)')
-        missing = [k for k in ('pick', 'conf', 'title', 'lead', 'keys', 'swing', 'opinion') if not t.get(k)]
-        if missing or t['pick'] not in (m['away'], m['home']) or t['conf'] not in CONF or not isinstance(t['keys'], list) or len(t['keys']) < 2:
+        missing = [k for k in ('pick', 'p', 'why', 'title', 'lead', 'keys', 'swing', 'opinion') if not t.get(k)]
+        if missing or t['pick'] not in (m['away'], m['home']) or not isinstance(t['keys'], list) or len(t['keys']) < 2:
             die(f'{mid} : champs manquants ou invalides {missing}')
-        m.update({k: t[k] for k in ('pick', 'conf', 'title', 'lead', 'keys', 'swing', 'opinion')})
+        if not isinstance(t['p'], int) or not 50 <= t['p'] <= 95:
+            die(f'{mid} : p doit être un entier de 50 à 95')
+        if not isinstance(t['why'], list) or len(t['why']) > 3 or any(k not in WHY for k in t['why']):
+            die(f'{mid} : why doit contenir 1 à 3 raisons parmi {", ".join(WHY)}')
+        m.update({k: t[k] for k in ('pick', 'p', 'why', 'title', 'lead', 'keys', 'swing', 'opinion')})
+        m['conf'] = conf_of(t['p'])
         m['written'], m['basis'] = STAMP, short(D['meta']['through'])
+        sides = (m['away'], m['home'])
+        m['snap'] = {'rec': {c: D['teams'][c]['season'] for c in sides}, 'out': {c: [e[0] for e in D['inj'][c] if e[1] in ('out', 'gone')] for c in sides}}
         m.pop('review', None)
         n += 1
     for c, text in data.get('teams', {}).items():
@@ -492,7 +625,31 @@ def apply_texts(path):
             die(f'texte d’équipe invalide : {c}')
         D['teamText'][c] = text
         D['teamDate'][c] = D['meta']['through']
-    print(f'textes : {n} analyses, {len(data.get("teams", {}))} équipes')
+    graded = {h['id']: h for h in D['history']}
+    for mid, text in data.get('reviews', {}).items():
+        if mid not in graded or not 40 <= len(text.strip()) <= 280:
+            die(f'bilan invalide : {mid} (match jugé, 40 à 280 caractères)')
+        graded[mid]['note'] = text.strip()
+    if 'rules' in data:
+        apply_rules(data['rules'], graded)
+    print(f'textes : {n} analyses, {len(data.get("teams", {}))} équipes, {len(data.get("reviews", {}))} bilans, {len(D["rules"])} règle(s) en cours')
+
+
+def apply_rules(rules, graded):
+    if not isinstance(rules, list) or len(rules) > MAX_RULES:
+        die(f'rules : une liste de {MAX_RULES} règles au plus')
+    known = {r['text']: r for r in D['rules']}
+    out = []
+    for r in rules:
+        text = str(r.get('text', '')).strip()
+        if text in known:
+            out.append(known[text])
+            continue
+        cases = [c for c in dict.fromkeys(r.get('cases', [])) if c in graded]
+        if not 20 <= len(text) <= 200 or len(graded) < MIN_GRADED or len(cases) < MIN_CASES:
+            die(f'règle refusée : il faut {MIN_GRADED} matchs jugés (ici {len(graded)}), {MIN_CASES} cas existants (ici {len(cases)}) et 20 à 200 caractères')
+        out.append({'text': text, 'cases': cases, 'since': NOW.date().isoformat()})
+    D['rules'] = out
 
 
 def check():
@@ -515,6 +672,8 @@ def check():
         WARNINGS.append(f'texte de {c} antérieur à son dernier match')
     if (TODAY - day(D['meta']['through'])).days > 3:
         WARNINGS.append(f'derniers résultats au {short(D["meta"]["through"])}')
+    if to_review():
+        WARNINGS.append(f'{len(to_review())} match(s) jugé(s) sans bilan écrit')
     ok = sum(h['ok'] for h in D['history'])
     print(f'contrôle : {len(ERRORS)} erreur(s), {len(WARNINGS)} avertissement(s)')
     print(f'bilan des pronostics : {ok} sur {len(D["history"])}')
