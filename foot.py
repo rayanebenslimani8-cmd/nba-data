@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mise à jour de ligue1.json, la partie foot de « Équipe par équipe ».
+"""Mise à jour de ligue1.json, la partie foot de « Avant-Match ».
 
 Se lance dans un dossier contenant ligue1.json :
   python3 foot.py sync [fichier.csv]   télécharge la feuille de la saison et applique résultats et statistiques

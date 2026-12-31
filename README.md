@@ -1,6 +1,6 @@
 # nba-data
 
-Données du site « Équipe par équipe », NBA et Ligue 1 (https://soiree-nba.netlify.app).
+Données du site « Avant-Match », NBA et Ligue 1 (https://soiree-nba.netlify.app).
 
 - `data.json` : lu par le site à chaque visite, mis à jour automatiquement vers 10 h, 19 h et 23 h (heure de Paris).
 - `ligue1.json` : la même chose pour la Ligue 1.

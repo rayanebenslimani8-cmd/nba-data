@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mise à jour de data.json pour l'appli « NBA équipe par équipe ».
+"""Mise à jour de data.json pour l'appli « Avant-Match » (NBA).
 
 Se lance dans un dossier contenant data.json :
   python3 update.py facts facts.txt    applique résultats, chiffres, calendrier, blessures, joueurs
