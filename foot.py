@@ -102,7 +102,7 @@ def die(msg):
 def blank():
     return {'meta': {'league': 'Ligue 1', 'season': '2026-2027', 'updated': '', 'through': '', 'absences': '', 'scorers': '',
                      'auto': None, 'zones': ZONES, 'penalties': PENALTIES},
-            'results': [], 'scorers': {}, 'abs': {}, 'matches': [], 'teamText': {}, 'history': [], 'rules': []}
+            'results': [], 'scorers': {}, 'abs': {}, 'matches': [], 'teamText': {}, 'teamDate': {}, 'history': [], 'rules': []}
 
 
 def load(create=False):
@@ -498,6 +498,55 @@ def upcoming(limit_days=10):
     return [m for m in D['matches'] if m['res'] is None and not started(m) and dt.datetime.fromisoformat(m['ts']) <= end]
 
 
+def stale_texts():
+    """Clubs dont le texte date d'avant leur dernier match."""
+    seen = D.get('teamDate', {})
+    return [c for c in CLUBS if D['teamText'].get(c) and D['games'].get(c) and D['games'][c][0]['date'] > seen.get(c, '')]
+
+
+def review_brief():
+    """Bilan, règles et dossier des matchs jugés à commenter."""
+    H = D['history']
+    print('\nMON BILAN :')
+    if not H:
+        print('  aucun match jugé pour l’instant')
+    else:
+        ok = sum(h['ok'] for h in H)
+        print(f'  {ok} sur {len(H)} ({100 * ok / len(H):.0f} %)')
+        for level in ('forte', 'moyenne', 'faible'):
+            l = [h for h in H if h['conf'] == level]
+            if l:
+                print(f'  confiance {level} : {sum(h["ok"] for h in l)} sur {len(l)}, annoncé en moyenne {sum(h["p"] for h in l) / len(l):.0f} %')
+        for side, label in ((True, 'réussis'), (False, 'ratés')):
+            count = {}
+            for h in H:
+                if h['ok'] == side:
+                    count[h['v']] = count.get(h['v'], 0) + 1
+            if count:
+                print(f'  {label}, par cause : ' + ', '.join(f'{k} {v}' for k, v in sorted(count.items(), key=lambda x: -x[1])))
+        favs = [h for h in H if h.get('fav')]
+        if favs:
+            hits = sum(h['fav'] == outcome(h['home'], h['away'], h['hs'], h['as']) for h in favs)
+            print(f'  pour comparer, le favori du fournisseur : {hits} sur {len(favs)}')
+    print('MES RÈGLES :')
+    for r in D['rules']:
+        print('  - ' + r['text'])
+    if not D['rules']:
+        print(f'  aucune (une règle nouvelle demande {MIN_GRADED} matchs jugés et {MIN_CASES} cas)')
+    pending = [h for h in H if not h.get('note')]
+    print(f'BILANS À COMMENTER ({len(pending)}) :')
+    results = {(r[1], r[2]): R(r) for r in D['results']}
+    for h in pending:
+        r = results.get((h['home'], h['away']))
+        stats = ''
+        if r and r['hs'] is not None:
+            stats = f' | tirs {r["hs"]}-{r["as"]}, cadrés {r["hst"]}-{r["ast"]}, corners {r["hc"]}-{r["ac"]}, rouges {r["hr"]}-{r["ar"]}'
+        print(f'  {h["id"]} : {h["home"]} {h["hs"]}-{h["as"]} {h["away"]} | choix {h["pick"]} à {h["p"]} % ({h["conf"]}), '
+              f'raisons {", ".join(h["why"]) or "-"} | {"réussi" if h["ok"] else "raté"}, cause probable : {h["v"]}{stats}')
+        if h.get('abs'):
+            print('    absents apparus après le choix : ' + ', '.join(h['abs']))
+
+
 def cmd_brief():
     load()
     derive()
@@ -527,9 +576,13 @@ def cmd_brief():
         print(f'  calcul brut : {fr(r["lh"], 2)} - {fr(r["la"], 2)} buts, dom/nul/ext {r["p"]}. Fournisseur : {m["prov"]}')
     missing = [c for c in CLUBS if not D['teamText'].get(c)]
     print('\nTEXTES DE CLUB à écrire :', ' '.join(missing) or 'aucun')
-    todo_reviews = [h['id'] for h in D['history'] if not h.get('note')]
-    print('BILANS à commenter :', ' '.join(todo_reviews) or 'aucun')
-    print(f'Matchs jugés : {len(D["history"])}. Règles : {len(D["rules"])}.')
+    stale = stale_texts()
+    print('TEXTES DE CLUB à mettre à jour (le club a joué depuis) :', ' '.join(stale) or 'aucun')
+    shown = {c for m in upcoming() for c in (m['home'], m['away'])}
+    for c in stale:
+        if c not in shown:
+            print(line(c, 'home'))
+    review_brief()
 
 
 def clean(s, where, low=20, high=600):
@@ -574,7 +627,9 @@ def cmd_texts(path):
                  snap={'out': {c: [e[0] for e in D['abs'].get(c, []) if e[1] in ('out', 'susp', 'q')] for c in (m['home'], m['away'])},
                        'pos': {c: D['clubs'][c]['pos'] for c in (m['home'], m['away'])}, 'prov': m.get('prov')})
     for c, s in T.get('teams', {}).items():
-        D['teamText'][code(c, 'teams')] = clean(s, f'teams {c}', 60, 700)
+        c = code(c, 'teams')
+        D['teamText'][c] = clean(s, f'teams {c}', 60, 700)
+        D.setdefault('teamDate', {})[c] = D['games'][c][0]['date'] if D['games'].get(c) else D['meta']['through']
     hist = {h['id']: h for h in D['history']}
     for mid, s in T.get('reviews', {}).items():
         if mid not in hist:
@@ -622,6 +677,8 @@ def cmd_check():
             ERRORS.append(f'{c} : texte de club manquant')
         if len(D['games'][c]) < 1:
             ERRORS.append(f'{c} : aucun match joué')
+    if stale_texts():
+        WARNINGS.append('textes de club à mettre à jour : ' + ' '.join(stale_texts()))
     late = [m['id'] for m in D['matches'] if m['res'] is None and NOW - dt.datetime.fromisoformat(m['ts']) > dt.timedelta(days=3)]
     if late:
         WARNINGS.append('résultats en retard (ou matchs reportés) : ' + ' '.join(late))
