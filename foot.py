@@ -409,7 +409,12 @@ def started(m):
 
 
 def prune():
-    """Garde les affiches à venir et les trois dernières journées jouées."""
+    """Garde les affiches à venir et les trois dernières journées jouées.
+    L'analyse de chaque match jugé est d'abord recopiée dans le bilan, pour la page Pronos."""
+    judged = {h['id']: h for h in D['history']}
+    for m in D['matches']:
+        if m['id'] in judged:
+            judged[m['id']].update({k: m[k] for k in ('ts', 'time', 'title', 'lead', 'opinion', 'keys', 'swing', 'written', 'basis') if m.get(k)})
     done = sorted({m['round'] for m in D['matches'] if m['res'] is not None})
     keep = set(done[-3:])
     D['matches'] = [m for m in D['matches'] if m['res'] is None or m['round'] in keep]

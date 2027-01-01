@@ -58,6 +58,8 @@ VERDICT = {(True, 'normal'): 'choix solide', (True, 'serre'): 'gagné de justess
            (False, 'adresse'): 'l’adresse a fait basculer', (False, 'absence'): 'absence arrivée après le choix'}
 MIN_GRADED, MIN_CASES, MAX_RULES = 30, 5, 6
 CONF = ('faible', 'moyenne', 'forte')
+# Champs d'un match recopiés dans le bilan : la page Pronos les montre après la sortie du match de la liste
+ANALYSIS = ('ts', 'time', 'title', 'lead', 'opinion', 'keys', 'swing', 'written', 'basis')
 
 
 def conf_of(p):
@@ -454,6 +456,12 @@ def derive():
                'tpp': ({c: round(S[c]['tpp'], 1) for c in T}, True), 'p2p': ({c: round(S[c]['p2p'], 1) for c in T}, True),
                'OREBp': ({c: T[c]['OREBp'] for c in T}, True), 'TOVp': ({c: T[c]['TOVp'] for c in T}, False)}
     D['ranks'] = {c: {k: 1 + sum((w > v[c]) if high else (w < v[c]) for w in v.values()) for k, (v, high) in metrics.items()} for c in T}
+
+    judged = {(h['date'], h['id']): h for h in D['history'] if h.get('id')}
+    for m in D['matches']:
+        h = judged.get((m['date'], m['id']))
+        if h:
+            h.update({k: m[k] for k in ANALYSIS if m.get(k)})
 
     keep = []
     for m in D['matches']:
