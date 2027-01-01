@@ -17,6 +17,11 @@ facts.txt contient des sections, toutes facultatives :
              liste COMPLÈTE des 30 équipes : elle remplace l'ancienne
   [players]  lignes NBA.com « Players Traditional », 10 derniers matchs, toutes les lignes (le lundi)
   [odds]     VISITEUR DOMICILE probabilité_visiteur   (facultatif, matchs pas encore commencés)
+  [tv]       AAAA-MM-JJ HH:MM | équipe | équipe | chaîne [+ chaîne] [| exclusif]
+             chaînes en France lues dans un programme TV : date et heure de Paris telles qu'affichées,
+             équipes dans n'importe quel ordre. Chaînes : beIN SPORTS 1, 2, 3 ou MAX n, Prime Video,
+             La chaîne L’Équipe. « - » efface. « exclusif » : le match n'est pas sur NBA League Pass.
+             Une ligne dont le match n'est pas (encore) dans data.json est ignorée.
 
 texts.json (toutes les clés sont facultatives) :
   {"matches": {"<id>": {"pick": "BOS", "p": 64, "why": ["defense", "bilan"], "title": "...", "lead": "...",
@@ -139,7 +144,7 @@ def sections(path):
     out, cur = {}, None
     for line in open(path, encoding='utf-8'):
         line = line.rstrip('\n')
-        head = re.fullmatch(r'\s*\[(results|advanced|schedule|injuries|players|odds)\]\s*', line)
+        head = re.fullmatch(r'\s*\[(results|advanced|schedule|injuries|players|odds|tv)\]\s*', line)
         if head:
             cur = out.setdefault(head[1], [])
             continue
@@ -384,6 +389,44 @@ def apply_odds(rows):
         for m in D['matches']:
             if (m['away'], m['home']) == (away, home) and m['res'] is None and m['date'] == TODAY.isoformat() and dt.datetime.fromisoformat(m['ts']) > NOW:
                 m['pAway'] = float(p.replace(',', '.').rstrip('%'))
+
+
+CHANNELS = r'beIN SPORTS (\d|MAX( \d+)?)|Prime Video|La chaîne L’Équipe'
+
+
+def apply_tv(rows):
+    """Chaînes TV annoncées en France. Le site ajoute lui-même NBA League Pass, qui diffuse tout."""
+    found, missing = {}, 0
+    for row in rows:
+        parts = [p.strip() for p in row.split('|')]
+        if len(parts) not in (4, 5) or (len(parts) == 5 and parts[4] != 'exclusif'):
+            die(f'[tv] ligne illisible : {row[:90]}')
+        try:
+            when = dt.datetime.strptime(parts[0], '%Y-%m-%d %H:%M').replace(tzinfo=PARIS)
+        except ValueError:
+            die(f'[tv] date et heure attendues (AAAA-MM-JJ HH:MM) : {parts[0]}')
+        names = [n.strip() for n in parts[3].split('+')]
+        if names != ['-'] and not all(re.fullmatch(CHANNELS, n) for n in names):
+            die(f'[tv] chaîne inconnue : {parts[3]}')
+        pair = {code_of(parts[1]), code_of(parts[2])}
+        same = [m for m in D['matches'] if {m['away'], m['home']} == pair and m['res'] is None
+                and abs((dt.datetime.fromisoformat(m['ts']) - when).total_seconds()) <= 3 * 3600]
+        if not same:
+            missing += 1
+            continue
+        entry = found.setdefault(same[0]['id'], (same[0], [], []))
+        entry[1].extend(n for n in names if n != '-' and n not in entry[1])
+        if len(parts) == 5:
+            entry[2].append(True)
+    for m, names, only in found.values():
+        m.pop('tv', None)
+        m.pop('tvOnly', None)
+        if names:
+            m['tv'] = names
+            if only:
+                m['tvOnly'] = True
+    D['meta']['tv'] = NOW.date().isoformat()
+    print(f'télé : {len(found)} matchs renseignés, {missing} lignes sans match dans data.json')
 
 
 # ---------------------------------------------------------------- calculs dérivés
@@ -696,7 +739,7 @@ def main():
     load()
     if cmd == 'facts':
         s = sections(sys.argv[2])
-        steps = (('results', apply_results), ('players', apply_players), ('advanced', apply_advanced), ('schedule', apply_schedule), ('injuries', apply_injuries), ('odds', apply_odds))
+        steps = (('results', apply_results), ('players', apply_players), ('advanced', apply_advanced), ('schedule', apply_schedule), ('injuries', apply_injuries), ('odds', apply_odds), ('tv', apply_tv))
         for name, fn in steps:
             if name in s:
                 fn(s[name])
